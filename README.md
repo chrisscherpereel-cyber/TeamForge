@@ -125,8 +125,9 @@ top on every navigation.
    the other is derived and the remainder distributed so sizes differ by at most
    one (23 students at size 5 → `5, 5, 5, 4, 4`, never a lone team of 3).
 2. **Feasible construction** — locked students first, then must-be-together
-   groups, then everyone else placed greedily while respecting do-not-pair and
-   capacity.
+   groups, then everyone else placed greedily while respecting do-not-pair
+   (including reported serious conflicts) and capacity. A repair pass then swaps
+   students out of any do-not-pair the construction could not avoid.
 3. **Simulated-annealing local search** over student *swaps* between teams. Swaps
    preserve the size distribution; every candidate swap is rejected if it would
    violate a hard constraint; each move only re-scores the two affected teams, so
@@ -186,13 +187,36 @@ explanation per team.
 Diversity, Student Preference, Instructor Custom. Selecting a preset loads its
 weights (shown on the sliders); moving any slider switches to Instructor Custom.
 
+**In-app explanations.** The Design Teams tab opens with a collapsible guide
+(*How team design works*) covering the methodology, every preset (what it
+emphasizes and when to use it, plus a table of the weights it loads), every
+criterion (what it measures, which survey question it reads, exactly how it is
+scored, and when to raise it), the hard constraints, the formation methods and
+seed, and how to read the score, warnings and team profiles. The same text is
+on the (?) tooltips of each control. It all lives in
+`teamformation/explanations.py`; `tests/test_explanations.py` fails if a
+criterion, preset or method is added without an explanation.
+
 ---
 
 ## 6. Hard constraints & instructor overrides
 
 Hard constraints are enforced by the optimizer, not merely weighted: **do-not-
-place-together**, **must-be-together**, **same-section-only**, and the min/max
-team size implied by the distribution. A preferred teammate is a *soft* nudge and
+place-together**, **must-be-together**, **same-section-only**, **reported serious
+prior conflicts**, and the min/max team size implied by the distribution.
+
+**Serious prior conflicts are a hard no.** When a student answers *Yes* to the
+confidential "serious prior team conflict" survey question and names a
+classmate, the two are never placed on the same team — in every generation,
+regeneration and repair — and Finalize treats a violation like any other
+hard-constraint violation. The instructor can **override** a specific pair
+under *Hard constraints* after reading the report (stored as
+`conflict_overrides` in the formation config); the team card then notes that the
+pair is together by the instructor's decision. Reports that name nobody or a
+student no longer on the active roster are listed for review but cannot be
+enforced automatically. Must-be-together links that would force a conflicting
+pair together are flagged. Logic: `teamformation/conflicts.py`; tests:
+`tests/test_conflicts.py`. A preferred teammate is a *soft* nudge and
 is never treated as equivalent to a do-not-pair restriction.
 
 The instructor always retains control: manual **move / swap / assign**, **rename

@@ -5,18 +5,26 @@ import streamlit as st
 
 from .. import formation_service as fsvc
 from .. import scoring
+from .. import conflicts as conflict_rules
 from ..ingest import name_key
 
 
 def _hard_violations(design, cfg):
     problems = []
     cannot = {frozenset({name_key(a), name_key(b)}) for a, b in cfg.get("cannot_pairs", [])}
+    members = [m for t in design["teams"] for m in t]
+    conflict = conflict_rules.blocking_keys(members, cfg.get("conflict_overrides"))
     same_section = cfg.get("same_section_only", False)
     for i, team in enumerate(design["teams"]):
         keys = [name_key(m["name"]) for m in team]
         for x in range(len(keys)):
             for y in range(x + 1, len(keys)):
-                if frozenset({keys[x], keys[y]}) in cannot:
+                pair = frozenset({keys[x], keys[y]})
+                if pair in conflict:
+                    problems.append(f"{design['names'][i]}: {team[x]['name']} & "
+                                    f"{team[y]['name']} have a reported serious prior "
+                                    f"conflict (not overridden).")
+                elif pair in cannot:
                     problems.append(f"{design['names'][i]}: "
                                     f"{team[x]['name']} & {team[y]['name']} must not be paired.")
         if same_section:

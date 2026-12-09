@@ -85,6 +85,9 @@ def default_config() -> Dict:
         "same_section_only": False,
         "cannot_pairs": [],            # list of [nameA, nameB]
         "must_pairs": [],
+        # Reported serious conflicts are hard do-not-pairs; pairs listed here
+        # ([reporter, other]) are ones the instructor has explicitly overridden.
+        "conflict_overrides": [],
         "seed": 0,
     }
 
