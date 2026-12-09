@@ -10,8 +10,8 @@ sees. Each criterion belongs to one of three philosophies:
                  communication responsiveness, meeting modality).
   * PREFERENCE — soft nudges (avoid repeat teammates, honor a requested one).
 
-Hard constraints (do-not-pair, section, size) are enforced by the optimizer,
-not scored here.
+Hard constraints (do-not-pair, serious reported conflicts, section, size) are
+enforced by the optimizer, not scored here.
 
 Every component function returns a value in [0, 1]; `component_scores` turns
 those into 0-100 diagnostics and the weighted objective the optimizer uses.
@@ -384,9 +384,19 @@ def configuration_diagnostics(teams: List[List[dict]], weights: Dict[str, int]) 
 # --------------------------------------------------------------------------- #
 # Warnings + explanations
 # --------------------------------------------------------------------------- #
-def team_warnings(team: List[dict], team_name: str, cannot_pairs=None) -> List[str]:
+def team_warnings(team: List[dict], team_name: str, cannot_pairs=None,
+                  conflict_pairs=None, overridden_pairs=None) -> List[str]:
+    """Plain-language warnings for one team.
+
+    cannot_pairs:     instructor do-not-pair keys (frozensets of name keys)
+    conflict_pairs:   enforced serious-conflict keys (reported, not overridden)
+    overridden_pairs: reported conflicts the instructor chose to allow
+    Hard violations start with "⛔" so the UI can show them as errors.
+    """
     warns = []
     cannot_pairs = cannot_pairs or set()
+    conflict_pairs = conflict_pairs or set()
+    overridden_pairs = overridden_pairs or set()
     # quantitative capability
     q = [s["skills"].get("quant") for s in team if s["skills"].get("quant") is not None]
     if q and max(q) < 3:
@@ -414,13 +424,21 @@ def team_warnings(team: List[dict], team_name: str, cannot_pairs=None) -> List[s
         warns.append(f"{team_name} contains multiple pairs who previously worked together.")
     elif repeats == 1:
         warns.append(f"{team_name} contains a pair who previously worked together.")
-    # do-not-pair (hard constraint violation surfaced as a warning too)
+    # serious conflicts + do-not-pair (hard constraint violations surfaced too)
     for i in range(len(team)):
         for j in range(i + 1, len(team)):
             pair = frozenset({team[i]["key"], team[j]["key"]})
-            if pair in cannot_pairs:
+            if pair in conflict_pairs:
+                warns.append(f"⛔ {team_name} places together two students with a reported "
+                             f"serious prior conflict: {team[i]['name']} & {team[j]['name']} "
+                             f"(override it under Hard constraints if this is intended).")
+            elif pair in cannot_pairs:
                 warns.append(f"⛔ {team_name} contains two students requested not to be "
                              f"paired: {team[i]['name']} & {team[j]['name']}.")
+            elif pair in overridden_pairs:
+                warns.append(f"ℹ️ {team_name}: {team[i]['name']} & {team[j]['name']} have a "
+                             f"reported conflict that you overrode — they are together by "
+                             f"your decision.")
     return warns
 
 

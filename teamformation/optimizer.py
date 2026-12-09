@@ -8,6 +8,13 @@ locked students/teams) are enforced on every move; section restrictions are
 enforced structurally by solving each section as an independent subproblem. The
 objective (from `scoring.objective`) is what annealing maximizes.
 
+Serious prior conflicts reported on the survey (see `conflicts.py`) are added
+to the do-not-pair set automatically unless the instructor has overridden that
+pair. If the greedy construction (or a starting configuration passed in for
+regeneration) is forced into a do-not-pair violation, a repair pass swaps one of
+the two students out before the search starts; any violation that genuinely
+cannot be removed is reported in `meta["violations"]`.
+
 This scales comfortably to typical class sizes (tested to ~250 students) because
 each move only re-scores the two affected teams.
 
@@ -22,6 +29,7 @@ import random
 from dataclasses import dataclass, field
 from typing import Dict, List, Optional, Set
 
+from . import conflicts as conflict_rules
 from . import scoring
 from .ingest import name_key
 
@@ -197,6 +205,69 @@ def _team_num_den(idxs, parsed, weights):
     return num, den
 
 
+def _violations(idxs: List[int], parsed: List[dict], cons: Constraints) -> int:
+    n = 0
+    for i in range(len(idxs)):
+        for j in range(i + 1, len(idxs)):
+            if frozenset({parsed[idxs[i]]["key"], parsed[idxs[j]]["key"]}) in cons.cannot_pairs:
+                n += 1
+    return n
+
+
+def _repair(teams, parsed, cons, must_adj, movable_mask, locked_team_mask, rng,
+            max_passes: int = 6) -> int:
+    """Swap students out of do-not-pair violations where possible.
+
+    Greedy: for each violating team, try swapping one of the conflicting
+    (movable) students with a movable student on another unlocked team, taking a
+    swap only if it lowers the total number of violations and keeps
+    must-be-together links intact. Returns the violations that remain."""
+    if not cons.cannot_pairs:
+        return 0
+    nteams = len(teams)
+    for _ in range(max_passes):
+        bad = [t for t in range(nteams)
+               if not locked_team_mask[t] and _violations(teams[t], parsed, cons)]
+        if not bad:
+            break
+        improved = False
+        for ta in bad:
+            cur_a = _violations(teams[ta], parsed, cons)
+            if not cur_a:
+                continue
+            offenders = [k for k, idx in enumerate(teams[ta]) if movable_mask[idx] and any(
+                frozenset({parsed[idx]["key"], parsed[o]["key"]}) in cons.cannot_pairs
+                for o in teams[ta] if o != idx)]
+            others = [t for t in range(nteams) if t != ta and not locked_team_mask[t]]
+            rng.shuffle(others)
+            done = False
+            for ka in offenders:
+                for tb in others:
+                    cur_b = _violations(teams[tb], parsed, cons)
+                    for kb, ib in enumerate(teams[tb]):
+                        if not movable_mask[ib]:
+                            continue
+                        ia = teams[ta][ka]
+                        new_a = list(teams[ta]); new_a[ka] = ib
+                        new_b = list(teams[tb]); new_b[kb] = ia
+                        if (_violations(new_a, parsed, cons) + _violations(new_b, parsed, cons)
+                                >= cur_a + cur_b):
+                            continue
+                        if must_adj and (not _must_ok(new_a, parsed, must_adj)
+                                         or not _must_ok(new_b, parsed, must_adj)):
+                            continue
+                        teams[ta], teams[tb] = new_a, new_b
+                        improved = done = True
+                        break
+                    if done:
+                        break
+                if done:
+                    break
+        if not improved:
+            break
+    return sum(_violations(t, parsed, cons) for t in teams)
+
+
 # --------------------------------------------------------------------------- #
 # Simulated annealing over swaps
 # --------------------------------------------------------------------------- #
@@ -263,8 +334,14 @@ def generate(students: List[dict], weights: Dict[str, int],
              locked_teams: Optional[List[int]] = None,
              initial_teams: Optional[List[List[dict]]] = None,
              seed: Optional[int] = None, iterations: Optional[int] = None,
-             method: str = "linear") -> GenerationResult:
+             method: str = "linear", honor_conflicts: bool = True,
+             conflict_overrides=None) -> GenerationResult:
     """Generate teams. See module docstring for constraint semantics.
+
+    honor_conflicts: treat every serious prior conflict reported on the survey
+        (has_concern + concern_student) as a hard do-not-pair. Default True.
+    conflict_overrides: [[nameA, nameB], ...] reported pairs the instructor has
+        explicitly allowed to be placed together.
 
     method: how the linear weighted-criteria objective is optimized —
         "linear" : simulated annealing (global search)   [default]
@@ -283,6 +360,8 @@ def generate(students: List[dict], weights: Dict[str, int],
 
     parsed = [scoring.parse_student(s) for s in students]
     by_key = {p["key"]: i for i, p in enumerate(parsed)}
+    cannot_pairs = conflict_rules.effective_cannot_pairs(
+        cannot_pairs, students, conflict_overrides, honor_conflicts=honor_conflicts)
     cons = Constraints(
         cannot_pairs=normalize_pairs(cannot_pairs, by_key),
         must_pairs=list(normalize_pairs(must_pairs, by_key)),
@@ -307,12 +386,17 @@ def generate(students: List[dict], weights: Dict[str, int],
         for t in (locked_teams or []):
             if 0 <= t < len(teams_idx):
                 locked_team_mask[t] = True
+        _repair(teams_idx, parsed, cons, must_adj, movable_mask, locked_team_mask, rng)
         best, obj = _anneal(teams_idx, parsed, weights, cons, must_adj,
                             movable_mask, locked_team_mask, rng, iterations,
                             accept_worse=accept_worse)
         result_teams = [[students[i] for i in team] for team in best]
         return GenerationResult(result_teams, [len(t) for t in best], seed, obj,
-                                dict(weights), {"n": n, "regenerated": True})
+                                dict(weights),
+                                {"n": n, "regenerated": True,
+                                 "cannot_pairs": len(cons.cannot_pairs),
+                                 "violations": sum(_violations(t, parsed, cons)
+                                                   for t in best)})
 
     # ---- Partition into blocks: one per section when section-restricted -------
     if same_section_only and len({p["section"].strip() for p in parsed}) > 1:
@@ -344,6 +428,8 @@ def generate(students: List[dict], weights: Dict[str, int],
         movable_mask = [True] * n
         for idx in locked_pos:
             movable_mask[idx] = False
+        _repair(teams_idx, parsed, cons, must_adj, movable_mask,
+                [False] * len(teams_idx), rng)
         best, _ = _anneal(teams_idx, parsed, weights, cons, must_adj,
                           movable_mask, [False] * len(teams_idx), rng, iterations,
                           accept_worse=accept_worse)
@@ -357,4 +443,5 @@ def generate(students: List[dict], weights: Dict[str, int],
         result_teams, [len(t) for t in all_teams], seed, obj, dict(weights),
         {"n": n, "iterations": iterations, "method": method,
          "cannot_pairs": len(cons.cannot_pairs),
-         "must_pairs": len(cons.must_pairs), "sections": len(blocks)})
+         "must_pairs": len(cons.must_pairs), "sections": len(blocks),
+         "violations": sum(_violations(t, parsed, cons) for t in all_teams)})
